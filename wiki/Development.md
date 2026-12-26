@@ -7,15 +7,31 @@ git clone https://github.com/Creeperman3000/Scifind.git
 cd Scifind
 pip install -r requirements.txt
 python scifind_cli.py init        # for CLI only
-python webapp.py                  # for webapp too
+python api.py                     # for the web app (http://localhost:5000)
 ```
+
+The DB is created automatically on first run if missing.
+
+## Frontend
+
+The web app is a SvelteKit (Svelte 5) SPA in `web/`, using Bun for frontend
+tooling. For hot reload:
+
+```bash
+pip install -r requirements.txt && python api.py     # terminal 1: JSON API on :5000
+cd web && bun install && bun run dev -- --port 5173  # terminal 2: Vite dev server
+```
+
+- Vite proxies `/api` and `/export` to Flask.
+- `bun run build` writes the production bundle to `web/build`
+- `bun run check` type/compile-checks the frontend.
 
 See [Web App](Web-App) for more.
 
 ## I18n
 
-Most user-facing DB fields (`name`, `description`, `label`,
-`symbol_overwrite`, `name_overwrite`) are i18n JSON.
+Provides language support. Most user-facing DB fields
+(`name`, `description`, `label`...) are i18n JSON.
 
 ```json
 {
@@ -26,7 +42,7 @@ Most user-facing DB fields (`name`, `description`, `label`,
 
 ## Creating Formulas
 
-### 1. The easy way: `/create`
+### 1. With a GUI: `/create`
 
 1. Open `/create` in the web app
 2. Write the equation using quantity / constant / operator IDs (e.g. `force = mass mul acceleration`)
@@ -74,9 +90,7 @@ Modify, add or remove formulas in the `formulas/` directory.
 
 ### Adding an Operator
 
-Add a row to `seed.sql` and re-initialise — no code changes needed.
-The parser, renderer and dimension checker all read their behaviour
-from the row. Let's use `\cosh` as an example:
+Add a row to `seed.sql` and re-initialise.
 
 ```sql
 INSERT OR IGNORE INTO operator
@@ -86,36 +100,19 @@ VALUES ('cosh', '\cosh', '["cosh", "\\cosh"]', 1, 30, 'right', 'prefix',
         '\cosh{[[0!]]}', 'require dimless(all); result zero');
 ```
 
-- `type` is `infix`, `prefix`, `postfix` or `relational`;
-  `associativity` is `left`, `right` or `none`. Comparisons are
-  `relational` (non-associative), and `a op b op c` folds into one
-  n-ary node.
-- `latex_template` places operands via `[[0]]`…`[[n]]`. `[[i!]]` skips
-  precedence parens where the template already groups the slot (inside
-  `{...}`). `[[i?then:else]]` renders `then` only when operand *i*
-  renders non-empty (a blank `drop` slot renders empty, so e.g. `sub`
-  uses `[[0?[[0]] - [[1]]:-[[1]]]]` for unary minus).
-  `[[i=matcher?then:else]]` tests operand *values*: `num:<float>`,
-  `const:<id>` or `qty:<id>` — e.g. `log` renders `\ln` when its base
-  is `euler_e`, `sqrt` omits the index when it is `2`. Branches may
-  nest; everything else (including `{`/`}`) is literal text.
-- `dim_spec` is readable operand math, evaluated by one uniform engine (no
-  per-operator branches): `;`-separated clauses with exactly one `result`
-  clause — `drop(0)` (blank `drop` operands dropped before evaluation —
-  `sub` declares it so a blank left operand leaves the right side's
-  dimensions), `require same(all)` or `require same(0, 1)` (those operands
-  must agree; the result is their common vector, returned via
-  `result same`), `require dimless(all)` or `require dimless(1)` (those
-  operands must be dimensionless), and one of `result same`
-  (`add`, `sub`), `result zero` (`sin`, `log`), `result any`
-  (`relational` comparisons only) or a linear combination such as
-  `result dims(0)+dims(1)` (`mul`), `result dims(0)-dims(1)` (`div`),
-  `result dims(2)` (`sum` bounds ignored), `result dims(0)*value(1)`
-  (`pow`: scale by another operand's numeric value) or
-  `result dims(0)/value(1)` (`sqrt`).
-- Surface spellings (id and/or LaTeX symbol) go in the `aliases`
-  JSON array; parentheses are `paren` tokens handled by the parser,
-  not operator rows.
+- `type` is `infix`, `prefix`, `postfix` or `relational`
+- `associativity` is `left`, `right` or `none` (Comparisons are `relational`)
+- `latex_template` places operands via `[[0]]`…`[[n]]`.
+  - `[[i!]]` skips precedence parens where the template already groups with `{...}`.
+  - `[[i?then:else]]` renders `then` only when operand *i* isn't empty `sub`
+  - `[[i=matcher?then:else]]` is used for special cases: `log` renders `\ln` if base is `euler_e`
+- `dim_spec` is readable operand math:
+  - `;` is used to separate clauses
+  - `drop(0)` - `drop` operands dropped before evaluation
+  - `require` enforces dimensionallity of operands
+  - `result` dictates dimensions of the output
+- Spelling variations go in the `aliases` JSON array
+- parentheses are `paren` tokens, not operators
 
 ### Adding a Constant
 

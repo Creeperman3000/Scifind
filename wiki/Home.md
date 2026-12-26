@@ -20,8 +20,8 @@ SQLite schema. Features include:
 
 | Component | Tech |
 |-----------|------|
-| Backend   | Python 3 + Flask (gunicorn for production) |
+| Backend   | Python 3 + Flask JSON API (gunicorn for production) |
+| Frontend  | SvelteKit (Svelte 5) |
 | Database  | SQLite |
 | Rendering | KaTeX + Lucide icons via CDN |
 | Export    | CSV, XLSX (openpyxl), ODS (odfpy), SQL |
-| Frontend  | Vanilla JS, no framework |

@@ -1,9 +1,0 @@
-{% extends "base.html" %}
-{% block title %}{{ _(unit.name) or unit.id }}{% endblock %}
-{% block content %}
-
-{{ detail_header(wrap_symbol_in_latex(unit.symbol) if unit.symbol else None, _(unit.name) or unit.id, _('detail.unit'), unit.breadcrumbs, '/quantity/' ~ unit.quantity_id if unit.quantity_id else None, unit.quantity_name_localized, dim_latex, difficulty) }}
-
-{{ units_table(units, table_data, si_prefix_sections, fixed_ref) }}
-
-{% endblock %}

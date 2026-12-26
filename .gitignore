@@ -4,3 +4,8 @@ instance/
 .env
 scifind.db*
 seed.sql.bak*
+.pytest_cache/
+web/build/
+web/node_modules/
+web/.svelte-kit/
+scifind.sql

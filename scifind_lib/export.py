@@ -1,5 +1,3 @@
-"""Persistence: create-SQL builder + full-database export."""
-
 import csv
 import io
 import json
@@ -12,33 +10,37 @@ from scifind_lib.formula import dimension_columns
 from scifind_lib.parser import parse_equation, quantity_token_key
 from scifind_lib.util import safe_json_dict, slugify_text
 
-QTY_OVERRIDE_FIELDS = ("symbol_overwrite", "name_overwrite")  # schema order
-_QTY_OVERRIDE_ALIASES = {"symbol_overwrite": "symbol", "name_overwrite": "name"}
-FORMULA_COLUMNS = ["id", "name", "topic", "difficulty", "description", "links"]
+QTY_OVERRIDE_FIELDS = ('symbol_overwrite', 'name_overwrite')
+_QTY_OVERRIDE_ALIASES = {
+    'symbol_overwrite': 'symbol',
+    'name_overwrite': 'name',
+}
+FORMULA_COLUMNS = ['id', 'name', 'topic', 'difficulty', 'description', 'links']
 TOKEN_COLUMNS = [
-    "formula_id", "position", "token_kind", "quantity_id", "constant_id",
-    "operator_id", "value", "symbol_overwrite", "name_overwrite",  # schema order
+    'formula_id', 'position', 'token_kind', 'quantity_id', 'constant_id',
+    'operator_id', 'value', 'symbol_overwrite', 'name_overwrite',
 ]
 
 
-def resolve_formula_id(name_en, formula_id=""):
+def resolve_formula_id(name_en, formula_id=''):
     """Validate an explicit id or slugify it from the English name."""
-    formula_id = (formula_id or "").strip()
+    formula_id = (formula_id or '').strip()
     if formula_id:
         if not is_slug(formula_id):
             raise ValueError(
-                "formula id may only contain lowercase letters and digits "
-                "separated by single underscores"
+                'formula id may only contain lowercase letters and digits '
+                'separated by single underscores'
             )
         return formula_id
     slug = slugify_text(name_en)
     if not slug:
-        raise ValueError("name must contain at least one alphanumeric character")
+        raise ValueError(
+            'name must contain at least one alphanumeric character'
+        )
     return slug
 
 
 def merge_locale_value(blob, value, locale):
-    """Return `blob` (a JSON object string) with `locale` set to `value`."""
     localized = safe_json_dict(blob)
     localized[locale] = value
     return json.dumps(localized, ensure_ascii=False)
@@ -50,156 +52,202 @@ def build_i18n_override_value(overrides, tr_overrides_by_loc, field, key):
     base = override.get(field)
     if base is None:
         base = override.get(_QTY_OVERRIDE_ALIASES[field])
-    per_locale = {loc: (loc_ov.get(key) or {}).get(field)
-                  for loc, loc_ov in tr_overrides_by_loc.items()
-                  if (loc_ov.get(key) or {}).get(field)}
+    per_locale = {
+        locale: (locale_overrides.get(key) or {}).get(field)
+        for locale, locale_overrides in tr_overrides_by_loc.items()
+        if (locale_overrides.get(key) or {}).get(field)
+    }
     if not base and not per_locale:
         return None
-    localized = {"en-us": base, **per_locale} if base else per_locale
+    localized = {'en-us': base, **per_locale} if base else per_locale
     return json.dumps(localized, ensure_ascii=False)
 
 
-def token_row_values(formula_id, pos, tok, overrides, tr_overrides_by_loc):
+def token_row_values(
+    formula_id,
+    position,
+    token,
+    overrides,
+    tr_overrides_by_loc,
+):
     """Value list (parallel to TOKEN_COLUMNS) for one parsed token."""
-    kind = tok["token_kind"]
-    if kind == "paren":
-        raise ValueError("unbalanced parentheses")
-    if kind == "number":
-        return [formula_id, pos, "number", None, None, None, tok["value"], None, None]
-    if kind == "quantity":
-        key = quantity_token_key(tok["quantity_id"], tok.get("label"), pos)
-        return (
-            [formula_id, pos, "quantity", tok["quantity_id"], None, None, None]
-            + [build_i18n_override_value(overrides, tr_overrides_by_loc, f, key)
-               for f in QTY_OVERRIDE_FIELDS]
+    kind = token['token_kind']
+    if kind == 'paren':
+        raise ValueError('unbalanced parentheses')
+    if kind == 'number':
+        return [
+            formula_id, position, 'number', None, None, None,
+            token['value'], None, None,
+        ]
+    if kind == 'quantity':
+        key = quantity_token_key(
+            token['quantity_id'], token.get('label'), position
         )
-    if kind == "constant":
-        return [formula_id, pos, "constant", None, tok["constant_id"], None, None, None, None]
-    op_id = tok["operator_id"]
-    return [formula_id, pos, "operator", None, None, op_id, None, None, None]
+        override_values = [
+            build_i18n_override_value(
+                overrides, tr_overrides_by_loc, field, key
+            )
+            for field in QTY_OVERRIDE_FIELDS
+        ]
+        return [
+            formula_id, position, 'quantity', token['quantity_id'],
+            None, None, None, *override_values,
+        ]
+    if kind == 'constant':
+        return [
+            formula_id, position, 'constant', None, token['constant_id'],
+            None, None, None, None,
+        ]
+    return [
+        formula_id, position, 'operator', None, None,
+        token['operator_id'], None, None, None,
+    ]
 
 
 def _format_token_sql(rows):
-    """Multi-row INSERT OR IGNORE for token rows."""
     if not rows:
-        return ""
+        return ''
+    values = ',\n'.join(
+        f"({', '.join(sql_literal(value) for value in row)})"
+        for row in rows
+    )
     return (
-        "INSERT OR IGNORE INTO formula_token\n"
-        f"  ({', '.join(TOKEN_COLUMNS)})\n"
-        "VALUES\n"
-        + ",\n".join(f"({', '.join(sql_literal(v) for v in row)})" for row in rows)
-        + ";"
+        'INSERT OR IGNORE INTO formula_token\n'
+        f"  ({', '.join(TOKEN_COLUMNS)})\nVALUES\n{values};"
     )
 
 
 def build_create_sql(
-    conn, name_en, topic, difficulty, equation, overrides=None, description=None,
-    links=None, translations=None, formula_id=None,
+    conn,
+    name_en,
+    topic,
+    difficulty,
+    equation,
+    overrides=None,
+    description=None,
+    links=None,
+    translations=None,
+    formula_id=None,
 ):
-    """Build (formula_sql, token_sql) for a brand-new formula."""
     if not name_en or not name_en.strip():
-        raise ValueError("name is required")
+        raise ValueError('name is required')
     if not topic or not topic.strip():
-        raise ValueError("topic is required")
+        raise ValueError('topic is required')
     if not equation or not equation.strip():
-        raise ValueError("equation is required")
+        raise ValueError('equation is required')
     try:
-        difficulty = int(difficulty) if difficulty not in (None, "") else 2
+        difficulty = (
+            int(difficulty) if difficulty not in (None, '') else 2
+        )
     except (TypeError, ValueError):
-        raise ValueError("difficulty must be 1..10")
+        raise ValueError('difficulty must be 1..10') from None
     if difficulty < 1 or difficulty > 10:
-        raise ValueError("difficulty must be 1..10")
+        raise ValueError('difficulty must be 1..10')
 
     formula_id = resolve_formula_id(name_en, formula_id)
-
     tokens = parse_equation(conn, equation)
     overrides = overrides or {}
-
-    name_json = json.dumps({"en-us": name_en.strip()}, ensure_ascii=False)
-    desc_json = json.dumps({"en-us": description}, ensure_ascii=False) if description else None
+    name_json = json.dumps({'en-us': name_en.strip()}, ensure_ascii=False)
+    description_json = (
+        json.dumps({'en-us': description}, ensure_ascii=False)
+        if description else None
+    )
     if links is not None and not isinstance(links, list):
-        raise ValueError("links must be a list")
+        raise ValueError('links must be a list')
     links_json = json.dumps(links, ensure_ascii=False) if links else None
+
     tr_overrides_by_loc = {}
-    for loc, tr in (translations or {}).items():
-        if not isinstance(tr, dict) or loc == "en-us":
+    for locale, translation in (translations or {}).items():
+        if not isinstance(translation, dict) or locale == 'en-us':
             continue
-        if tr.get("name"):
-            name_json = merge_locale_value(name_json, tr["name"].strip(), loc)
-        if tr.get("description"):
-            desc_json = merge_locale_value(desc_json, tr["description"], loc)
-        trans_ov = tr.get("overrides") or {}
-        if trans_ov:
-            tr_overrides_by_loc[loc] = trans_ov
+        name = translation.get('name')
+        if isinstance(name, str) and name:
+            name_json = merge_locale_value(name_json, name.strip(), locale)
+        description_value = translation.get('description')
+        if isinstance(description_value, str) and description_value.strip():
+            description_json = merge_locale_value(
+                description_json, description_value.strip(), locale
+            )
+        translation_overrides = translation.get('overrides') or {}
+        if translation_overrides:
+            tr_overrides_by_loc[locale] = translation_overrides
 
     formula_sql = insert_statement(
-        "formula", FORMULA_COLUMNS,
-        [formula_id, name_json, topic, difficulty, desc_json, links_json],
+        'formula',
+        FORMULA_COLUMNS,
+        [
+            formula_id, name_json, topic, difficulty,
+            description_json, links_json,
+        ],
     )
-
     rows = [
-        token_row_values(formula_id, pos, tok, overrides, tr_overrides_by_loc)
-        for pos, tok in enumerate(tokens, start=1)
+        token_row_values(
+            formula_id, position, token, overrides, tr_overrides_by_loc
+        )
+        for position, token in enumerate(tokens, start=1)
     ]
-
-    token_sql = _format_token_sql(rows)
-    return formula_sql, token_sql
+    return formula_sql, _format_token_sql(rows)
 
 
 EXPORT_TABLE_ORDER = [
-    "topic", "formula", "formula_token", "formula_relation",
-    "operator", "constant", "compound_unit", "quantity", "unit",
-    "si_prefix",
+    'topic', 'formula', 'formula_token', 'formula_relation', 'operator',
+    'constant', 'compound_unit', 'quantity', 'unit', 'si_prefix',
 ]
-
 EXPORT_TABLE_COLUMNS = {
-    "topic": ["id", "parent_id", "name", "name_genative", "position"],
-    "formula": FORMULA_COLUMNS,
-    "formula_token": TOKEN_COLUMNS,
-    "formula_relation": ["formula_id", "related_id", "relation_type", "description"],
-    "operator": ["id", "symbol", "aliases", "arity", "precedence",
-                 "associativity", "type",
-                 "latex_template", "dim_spec"],
-    "constant": ["id", "name", "symbol", "difficulty", "description",
-                 "links", "value", "quantity_id", "unit"],
-    "compound_unit": [
-        "quantity_id", "name_overwrite", "symbol_overwrite", "unit",
-        "system", "is_base",
+    'topic': ['id', 'parent_id', 'name', 'name_genative', 'position'],
+    'formula': FORMULA_COLUMNS,
+    'formula_token': TOKEN_COLUMNS,
+    'formula_relation': ['formula_id', 'related_id', 'relation_type', 'description'],
+    'operator': [
+        'id', 'symbol', 'aliases', 'arity', 'precedence', 'associativity',
+        'type', 'latex_template', 'dim_spec',
     ],
-    "quantity": [
-        "id", "name", "symbol", "symbol_overwrite", "topic",
-        "difficulty", "description", "links", "per_overwrite",
-        "hidden", "dim_symbol", "dim_position",
+    'constant': [
+        'id', 'name', 'symbol', 'difficulty', 'description', 'links',
+        'value', 'quantity_id', 'unit',
     ],
-    "si_prefix": ["id", "name", "symbol"],
-    "unit": [
-        "id", "name", "name_accusative", "symbol", "quantity_id", "system", "is_base",
-        "reference_unit_id", "factor_numerator", "factor_denominator",
-        "constant_id", "constant_power", "constant_shift", "offset",
+    'compound_unit': [
+        'quantity_id', 'name_overwrite', 'symbol_overwrite', 'unit',
+        'system', 'is_base',
+    ],
+    'quantity': [
+        'id', 'name', 'symbol', 'symbol_overwrite', 'topic', 'difficulty',
+        'description', 'links', 'per_overwrite', 'hidden', 'dim_symbol',
+        'dim_position',
+    ],
+    'si_prefix': ['id', 'name', 'symbol'],
+    'unit': [
+        'id', 'name', 'name_accusative', 'symbol', 'quantity_id', 'system',
+        'is_base', 'reference_unit_id', 'factor_numerator',
+        'factor_denominator', 'constant_id', 'constant_power',
+        'constant_shift', 'offset',
     ],
 }
 
 
 def _iter_export_tables(conn):
-    """Yield (table_name, columns, rows) for all tables in export order."""
     for table in EXPORT_TABLE_ORDER:
         columns = list(EXPORT_TABLE_COLUMNS[table])
-        if table == "quantity":
-            insert_at = columns.index("hidden") + 1
+        if table == 'quantity':
+            insert_at = columns.index('hidden') + 1
             columns[insert_at:insert_at] = dimension_columns(conn)
         rows = conn.execute(
             f"SELECT {','.join(columns)} FROM {table} ORDER BY rowid"
         ).fetchall()
-        yield table, columns, [[r[c] for c in columns] for r in rows]
+        yield table, columns, [
+            [row[column] for column in columns]
+            for row in rows
+        ]
 
 
 def _rows_insert_sql(table, columns, rows):
-    """INSERT statements for already-fetched `rows` (lists parallel to `columns`)."""
-    return "".join(insert_statement(table, columns, row) + "\n" for row in rows)
+    return ''.join(
+        insert_statement(table, columns, row) + '\n'
+        for row in rows
+    )
 
 
 def _csv_text(columns, rows):
-    """CSV text (header + rows) for one table."""
     buffer = io.StringIO()
     writer = csv.writer(buffer)
     writer.writerow(columns)
@@ -208,38 +256,39 @@ def _csv_text(columns, rows):
 
 
 def export_to_csv(conn):
-    """Export all tables to a single CSV string with section headers."""
     buffer = io.StringIO()
     for table, columns, rows in _iter_export_tables(conn):
-        buffer.write(f"=== {table} ===\n")
+        buffer.write(f'=== {table} ===\n')
         buffer.write(_csv_text(columns, rows))
-        buffer.write("\n")
+        buffer.write('\n')
     return buffer.getvalue()
 
 
 def export_to_csv_directory(conn, directory):
-    """Export each table to a separate CSV file in a directory."""
     out_dir = Path(directory)
     out_dir.mkdir(parents=True, exist_ok=True)
     for table, columns, rows in _iter_export_tables(conn):
-        (out_dir / f"{table}.csv").write_text(_csv_text(columns, rows), encoding="utf-8")
+        (out_dir / f'{table}.csv').write_text(
+            _csv_text(columns, rows), encoding='utf-8'
+        )
 
 
 def export_to_csv_zip(conn):
-    """Export each table to a same-named CSV inside a ZIP archive (bytes)."""
     buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+    with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_DEFLATED) as archive:
         for table, columns, rows in _iter_export_tables(conn):
-            zf.writestr(f"{table}.csv", _csv_text(columns, rows))
+            archive.writestr(f'{table}.csv', _csv_text(columns, rows))
     return buffer.getvalue()
 
 
 def export_to_xlsx(conn, output):
-    """Export all tables as sheets in an XLSX workbook (file path or file-like)."""
     from openpyxl import Workbook
+
     workbook = Workbook()
-    for i, (table, columns, rows) in enumerate(_iter_export_tables(conn)):
-        sheet = workbook.active if i == 0 else workbook.create_sheet()
+    for index, (table, columns, rows) in enumerate(_iter_export_tables(conn)):
+        sheet = (
+            workbook.active if index == 0 else workbook.create_sheet()
+        )
         sheet.title = table[:31]
         sheet.append(columns)
         for row in rows:
@@ -248,10 +297,10 @@ def export_to_xlsx(conn, output):
 
 
 def export_to_ods(conn, output):
-    """Export all tables as sheets in an ODS spreadsheet (file path or file-like)."""
     from odf.opendocument import OpenDocumentSpreadsheet
-    from odf.table import Table, TableRow, TableCell
+    from odf.table import Table, TableCell, TableRow
     from odf.text import P
+
     document = OpenDocumentSpreadsheet()
     for table, columns, rows in _iter_export_tables(conn):
         sheet = Table(name=table[:31])
@@ -260,66 +309,78 @@ def export_to_ods(conn, output):
             row = TableRow()
             for value in row_data:
                 cell = TableCell()
-                cell.addElement(P(text=str(value) if value is not None else ""))
+                cell.addElement(
+                    P(text=str(value) if value is not None else '')
+                )
                 row.addElement(cell)
             sheet.addElement(row)
     document.save(output)
 
 
 def build_formula_insert_sql(conn, formula_id):
-    """Build (formula_sql, token_sql) for an existing formula."""
-    cols = list(EXPORT_TABLE_COLUMNS["formula"])
+    columns = list(EXPORT_TABLE_COLUMNS['formula'])
     formula_sql = _rows_insert_sql(
-        "formula", cols,
-        [[r[c] for c in cols] for r in conn.execute(
-            f"SELECT {','.join(cols)} FROM formula WHERE id = ?", (formula_id,))],
+        'formula',
+        columns,
+        [
+            [row[column] for column in columns]
+            for row in conn.execute(
+                f"SELECT {','.join(columns)} FROM formula WHERE id = ?",
+                (formula_id,),
+            )
+        ],
     )
-    token_sql = _format_token_sql(
-        [[r[c] for c in TOKEN_COLUMNS] for r in conn.execute(
-            f"SELECT {','.join(TOKEN_COLUMNS)} FROM formula_token WHERE formula_id = ? ORDER BY position",
-            (formula_id,))]
-    )
+    token_sql = _format_token_sql([
+        [row[column] for column in TOKEN_COLUMNS]
+        for row in conn.execute(
+            f"SELECT {','.join(TOKEN_COLUMNS)} FROM formula_token "
+            'WHERE formula_id = ? ORDER BY position',
+            (formula_id,),
+        )
+    ])
     return formula_sql, token_sql
 
 
 def export_to_sql(conn):
-    """Export the schema and all table contents as a SQL script string."""
-    schema = (PROJECT_DIR / "schema.sql").read_text(encoding="utf-8")
-    script_parts = [
-        "-- Scifind SQL export\n-- Restore with: sqlite3 scifind.db < this_file.sql\n\n",
-        schema.rstrip("\n"),
-        "\nPRAGMA foreign_keys = OFF;\n",
-        "BEGIN TRANSACTION;\n",
+    schema = (PROJECT_DIR / 'schema.sql').read_text(encoding='utf-8')
+    parts = [
+        '-- Scifind SQL export\n'
+        '-- Restore with: sqlite3 scifind.db < this_file.sql\n\n',
+        schema.rstrip('\n'),
+        '\nPRAGMA foreign_keys = OFF;\n',
+        'BEGIN TRANSACTION;\n',
     ]
     for table, columns, rows in _iter_export_tables(conn):
-        script_parts.append(f"\n-- table: {table}\n")
-        script_parts.append(_rows_insert_sql(table, columns, rows))
-    script_parts.append("\nCOMMIT;\n")
-    return "".join(script_parts)
+        parts.append(f'\n-- table: {table}\n')
+        parts.append(_rows_insert_sql(table, columns, rows))
+    parts.append('\nCOMMIT;\n')
+    return ''.join(parts)
 
 
 EXPORT_META = {
-    "sql": ("application/sql", "scifind.sql"),
-    "xlsx": ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "scifind.xlsx"),
-    "ods": ("application/vnd.oasis.opendocument.spreadsheet", "scifind.ods"),
-    "zip": ("application/zip", "scifind_csv.zip"),
-    "csv": ("text/csv", "scifind.csv"),
+    'sql': ('application/sql', 'scifind.sql'),
+    'xlsx': (
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'scifind.xlsx',
+    ),
+    'ods': ('application/vnd.oasis.opendocument.spreadsheet', 'scifind.ods'),
+    'zip': ('application/zip', 'scifind_csv.zip'),
+    'csv': ('text/csv', 'scifind.csv'),
 }
 
 
 def export_payload(conn, fmt):
-    """Single export dispatch: (payload_bytes, mimetype, filename) for `fmt`."""
-    fmt = (fmt or "csv").lower()
-    if fmt == "sql":
-        payload = export_to_sql(conn).encode("utf-8")
-    elif fmt in ("xlsx", "ods"):
+    fmt = (fmt or 'csv').lower()
+    if fmt == 'sql':
+        payload = export_to_sql(conn).encode('utf-8')
+    elif fmt in ('xlsx', 'ods'):
         buffer = io.BytesIO()
-        (export_to_xlsx if fmt == "xlsx" else export_to_ods)(conn, buffer)
+        (export_to_xlsx if fmt == 'xlsx' else export_to_ods)(conn, buffer)
         payload = buffer.getvalue()
-    elif fmt == "zip":
+    elif fmt == 'zip':
         payload = export_to_csv_zip(conn)
     else:
-        fmt = "csv"
-        payload = export_to_csv(conn).encode("utf-8")
-    mime, name = EXPORT_META[fmt]
-    return payload, mime, name
+        fmt = 'csv'
+        payload = export_to_csv(conn).encode('utf-8')
+    mimetype, filename = EXPORT_META[fmt]
+    return payload, mimetype, filename

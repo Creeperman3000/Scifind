@@ -1,35 +1,30 @@
-"""``s2.<b64url(gzip(json))>`` share token for the print selection.
-
-Formulas travel as RPN token arrays (``["q", qid, sym?, nam?, label?]`` /
-``["c", id]`` / ``["o", id]`` / ``["n", value]``), quantities as display
-strings (``{"n", "s", "u"}``). The token length is the only user-visible
-budget; ``_SAFETY_*`` caps bound hostile input, not users.
-"""
-
 import base64
 import binascii
 import gzip
 import json
 import math
 import re
+import zlib
 
-SELECTION_VERSION = 2
-SEL_TOKEN_PREFIX = "s2."
+SEL_TOKEN_PREFIX = 's3.'
 SEL_TOKEN_MAX_CHARS = 8000
+SELECTION_VERSION = 3
+SEL_ID_RE = re.compile(r'^[A-Za-z0-9_.\-]{1,80}$')
 
-# Safety caps (DoS bounds, not user quotas — the token length governs).
-_SAFETY_IDS = 5000
-_SAFETY_FLAGS = 5000
-_SAFETY_CUSTOMS = 500
-_SAFETY_TOKENS = 500
-
-SEL_ID_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,80}$")
-
-_NAME_MAX = 200
-_SYM_MAX = 100
-_UNIT_MAX = 200
-_LABEL_MAX = 200
-_EQUATION_MAX = 2000
+_LIST_KEYS = ('f', 'q', 'cf', 'cq')
+_PAYLOAD_KEYS = ('f', 'q', 'fo', 'cf', 'qo', 'cq', 'off', 'qoff')
+_FORMULA_SNAPSHOT_FIELDS = (('n', 200), ('t', 0), ('e', 2000))
+_QUANTITY_SNAPSHOT_FIELDS = (('n', 200), ('s', 100), ('u', 200))
+_SIMPLE_TOKEN_FIELDS = {
+    'constant': ('c', 'constant_id'),
+    'operator': ('o', 'operator_id'),
+    'number': ('n', 'value'),
+}
+_QUANTITY_OVERRIDE_FIELDS = (
+    (2, 'symbol_overwrite', 100),
+    (3, 'name_overwrite', 200),
+    (4, 'label', 200),
+)
 
 
 def _valid_id(value):
@@ -37,279 +32,234 @@ def _valid_id(value):
 
 
 def _text(value, limit):
-    if not isinstance(value, str):
-        return ""
-    value = value.strip()
-    return value[:limit] if len(value) > limit else value
+    return value.strip()[:limit] if isinstance(value, str) else ''
 
 
-def _clean_ids(ids_value):
-    if isinstance(ids_value, str):
-        ids_value = ids_value.split(",")
-    if not isinstance(ids_value, (list, tuple)):
-        return []
-    ids, seen = [], set()
-    for raw in ids_value:
-        sid = raw.strip() if isinstance(raw, str) else ""
-        if sid and sid not in seen and SEL_ID_RE.match(sid):
-            seen.add(sid)
-            ids.append(sid)
-            if len(ids) >= _SAFETY_IDS:
-                break
-    return ids
+def _empty_payload():
+    return {
+        'v': SELECTION_VERSION,
+        **{key: ([] if key in _LIST_KEYS else {}) for key in _PAYLOAD_KEYS},
+    }
+
+
+def _clean_ids(raw):
+    if isinstance(raw, str):
+        raw = raw.split(',')
+    values = raw if isinstance(raw, (list, tuple)) else []
+    ids = (
+        sid
+        for value in values
+        if (sid := value.strip() if isinstance(value, str) else '') and SEL_ID_RE.match(sid)
+    )
+    return list(dict.fromkeys(ids))[:5000]
 
 
 def _clean_token(tok):
-    """Normalized compact token or None."""
     if not isinstance(tok, (list, tuple)) or not tok:
         return None
     kind = tok[0]
-    if kind == "q":
-        if len(tok) < 2 or len(tok) > 5:
+    count = len(tok)
+    arg = tok[1] if count > 1 else None
+
+    if kind == 'q':
+        if not (2 <= count <= 5 and _valid_id(arg)):
             return None
-        if not _valid_id(tok[1]):
-            return None
-        sym = _text(tok[2], _SYM_MAX) if len(tok) > 2 else ""
-        nam = _text(tok[3], _NAME_MAX) if len(tok) > 3 else ""
-        lab = _text(tok[4], _LABEL_MAX) if len(tok) > 4 else ""
-        # Drop trailing empties to keep the encoding minimal.
-        parts = [sym, nam, lab]
-        while parts and not parts[-1]:
-            parts.pop()
-        return ["q", tok[1], *parts]
-    if kind == "c":
-        if len(tok) != 2 or not _valid_id(tok[1]):
-            return None
-        return ["c", tok[1]]
-    if kind == "o":
-        if len(tok) != 2 or not _valid_id(tok[1]):
-            return None
-        return ["o", tok[1]]
-    if kind == "n":
-        if len(tok) != 2:
-            return None
-        value = tok[1]
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            return None
-        if not math.isfinite(value):
-            return None
-        return ["n", value]
+        parts = [
+            _text(tok[index], limit) if count > index else ''
+            for index, _field, limit in _QUANTITY_OVERRIDE_FIELDS
+        ]
+        last = max((i for i, part in enumerate(parts, 1) if part), default=0)
+        return ['q', arg, *parts[:last]]
+
+    if kind in ('c', 'o'):
+        return [kind, arg] if count == 2 and _valid_id(arg) else None
+
+    if kind == 'n':
+        valid_number = (
+            count == 2
+            and not isinstance(arg, bool)
+            and isinstance(arg, (int, float))
+            and math.isfinite(arg)
+        )
+        return ['n', arg] if valid_number else None
+
     return None
 
 
 def _clean_tokens(raw):
-    if not isinstance(raw, (list, tuple)) or not raw or len(raw) > _SAFETY_TOKENS:
+    if not isinstance(raw, (list, tuple)) or not raw or len(raw) > 500:
         return None
-    out = []
-    for tok in raw:
-        clean = _clean_token(tok)
-        if clean is None:
-            return None
-        out.append(clean)
-    return out
+    cleaned = [_clean_token(tok) for tok in raw]
+    return None if any(tok is None for tok in cleaned) else cleaned
 
 
-def _clean_formula_snap(value):
+def _clean_snapshot(value, fields, need_tokens=False):
     if not isinstance(value, dict):
         return None
-    name = _text(value.get("n"), _NAME_MAX)
-    tokens = _clean_tokens(value.get("t")) if value.get("t") is not None else None
-    if value.get("t") is not None and tokens is None:
+    snapshot = {}
+    for key, limit in fields:
+        if key == 't' and (raw_tokens := value.get('t')) is not None:
+            tokens = _clean_tokens(raw_tokens)
+            if tokens is None:
+                return None
+            snapshot['t'] = tokens
+        elif key != 't' and (text := _text(value.get(key), limit)):
+            snapshot[key] = text
+    if not snapshot or (need_tokens and 't' not in snapshot):
         return None
-    equation = _text(value.get("e"), _EQUATION_MAX)
-    if not name and not tokens:
-        return None
-    out = {}
-    if name:
-        out["n"] = name
-    if tokens:
-        out["t"] = tokens
-    if equation:
-        out["e"] = equation
-    return out or None
+    return snapshot
 
 
-def _clean_formula_custom(item):
-    if not isinstance(item, dict) or not _valid_id(item.get("i")):
-        return None
-    snap = _clean_formula_snap(item)
-    if not snap or not snap.get("t"):
-        return None
-    return {"i": item["i"], **snap}
-
-
-def _clean_quantity_snap(value):
-    if not isinstance(value, dict):
-        return None
-    name = _text(value.get("n"), _NAME_MAX)
-    sym = _text(value.get("s"), _SYM_MAX)
-    unit = _text(value.get("u"), _UNIT_MAX)
-    if not name and not sym and not unit:
-        return None
-    out = {}
-    if name:
-        out["n"] = name
-    if sym:
-        out["s"] = sym
-    if unit:
-        out["u"] = unit
-    return out or None
-
-
-def _clean_quantity_custom(item):
-    if not isinstance(item, dict) or not _valid_id(item.get("i")):
-        return None
-    snap = _clean_quantity_snap(item)
-    if snap is None:
-        return None
-    return {"i": item["i"], **snap}
-
-
-def _empty_payload():
-    return {"v": SELECTION_VERSION, "f": [], "q": [],
-            "fo": {}, "cf": [], "qo": {}, "cq": [],
-            "off": {}, "qoff": {}}
-
-
-def _clean_map(raw, clean_fn):
-    out = {}
-    if isinstance(raw, dict):
-        for key, value in list(raw.items())[:_SAFETY_FLAGS]:
-            if not _valid_id(key):
-                continue
-            try:
-                entry = clean_fn(value)
-            except (AttributeError, TypeError, ValueError):
-                continue
-            if entry is not None:
-                out[key] = entry
-    return out
+def _clean_map(raw, fields, need_tokens=False):
+    if not isinstance(raw, dict):
+        return {}
+    cleaned = {}
+    for key, value in list(raw.items())[:5000]:
+        if not _valid_id(key):
+            continue
+        snapshot = _clean_snapshot(value, fields, need_tokens)
+        if snapshot is not None:
+            cleaned[key] = snapshot
+    return cleaned
 
 
 def _clean_flags(raw):
     if not isinstance(raw, dict):
         return {}
-    return {fid: 1 for fid, flag in list(raw.items())[:_SAFETY_FLAGS] if _valid_id(fid) and flag}
+    return {
+        item_id: 1
+        for item_id, flag in list(raw.items())[:5000]
+        if _valid_id(item_id) and flag
+    }
 
 
-def _clean_list(raw, clean_fn):
-    out = []
-    if isinstance(raw, list):
-        for item in raw[:_SAFETY_CUSTOMS]:
-            try:
-                entry = clean_fn(item)
-            except (AttributeError, TypeError, ValueError):
-                continue
-            if entry is not None and all(e["i"] != entry["i"] for e in out):
-                out.append(entry)
-    return out
+def _clean_list(raw, fields, need_tokens=False):
+    if not isinstance(raw, list):
+        return []
+    entries = []
+    for item in raw[:500]:
+        if not isinstance(item, dict):
+            continue
+        item_id = item.get('i')
+        if not _valid_id(item_id):
+            continue
+        snapshot = _clean_snapshot(item, fields, need_tokens)
+        if snapshot is not None:
+            entries.append({'i': item_id, **snapshot})
+    seen = set()
+    unique = []
+    for entry in entries:
+        if entry['i'] not in seen:
+            seen.add(entry['i'])
+            unique.append(entry)
+    return unique
 
 
 def normalize_selection_payload(raw):
-    """Validate/normalize an untrusted share payload dict (never raises)."""
-    if not isinstance(raw, dict):
-        return _empty_payload()
     try:
-        return {"v": SELECTION_VERSION,
-                "f": _clean_ids(raw.get("f")),
-                "q": _clean_ids(raw.get("q")),
-                "fo": _clean_map(raw.get("fo"), _clean_formula_snap),
-                "cf": _clean_list(raw.get("cf"), _clean_formula_custom),
-                "qo": _clean_map(raw.get("qo"), _clean_quantity_snap),
-                "cq": _clean_list(raw.get("cq"), _clean_quantity_custom),
-                "off": _clean_flags(raw.get("off")),
-                "qoff": _clean_flags(raw.get("qoff"))}
-    except (AttributeError, TypeError, ValueError):
+        if not isinstance(raw, dict):
+            raw = {}
+        return {
+            'v': SELECTION_VERSION,
+            'f': _clean_ids(raw.get('f')),
+            'q': _clean_ids(raw.get('q')),
+            'fo': _clean_map(raw.get('fo'), _FORMULA_SNAPSHOT_FIELDS),
+            'cf': _clean_list(raw.get('cf'), _FORMULA_SNAPSHOT_FIELDS, need_tokens=True),
+            'qo': _clean_map(raw.get('qo'), _QUANTITY_SNAPSHOT_FIELDS),
+            'cq': _clean_list(raw.get('cq'), _QUANTITY_SNAPSHOT_FIELDS),
+            'off': _clean_flags(raw.get('off')),
+            'qoff': _clean_flags(raw.get('qoff')),
+        }
+    except (AttributeError, TypeError, ValueError, OverflowError):
         return _empty_payload()
-
-
-def compact_to_token_dicts(tokens):
-    """Compact token arrays -> RPN token dicts (for ``render_tokens_latex``)."""
-    out = []
-    for tok in tokens or []:
-        kind = tok[0] if tok else None
-        if kind == "q":
-            entry = {"token_kind": "quantity", "quantity_id": tok[1]}
-            sym = tok[2] if len(tok) > 2 else ""
-            nam = tok[3] if len(tok) > 3 else ""
-            lab = tok[4] if len(tok) > 4 else ""
-            if sym:
-                entry["symbol_overwrite"] = sym
-            if nam:
-                entry["name_overwrite"] = nam
-            if lab:
-                entry["label"] = lab
-            out.append(entry)
-        elif kind == "c":
-            out.append({"token_kind": "constant", "constant_id": tok[1]})
-        elif kind == "o":
-            out.append({"token_kind": "operator", "operator_id": tok[1]})
-        elif kind == "n":
-            out.append({"token_kind": "number", "value": tok[1]})
-    return out
-
-
-def token_dicts_to_compact(tokens):
-    """RPN token dicts (plain-string overwrites) -> compact token arrays."""
-    out = []
-    for tok in tokens or []:
-        kind = tok.get("token_kind")
-        if kind == "quantity":
-            sym = _text(tok.get("symbol_overwrite"), _SYM_MAX)
-            nam = _text(tok.get("name_overwrite"), _NAME_MAX)
-            lab = _text(tok.get("label"), _LABEL_MAX)
-            parts = [sym, nam, lab]
-            while parts and not parts[-1]:
-                parts.pop()
-            out.append(["q", tok["quantity_id"], *parts])
-        elif kind == "constant":
-            out.append(["c", tok["constant_id"]])
-        elif kind == "operator":
-            out.append(["o", tok["operator_id"]])
-        elif kind == "number":
-            out.append(["n", tok["value"]])
-    return out
-
-
-def _b64u_encode(data: bytes) -> str:
-    return base64.urlsafe_b64encode(data).decode("ascii").rstrip("=")
-
-
-def _b64u_decode(text: str) -> bytes:
-    padded = text + "=" * (-len(text) % 4)
-    return base64.urlsafe_b64decode(padded.encode("ascii"))
 
 
 def encode_selection(payload):
-    """Normalized payload -> share token (raises ValueError)."""
-    normalized = normalize_selection_payload(payload)
-    payload_bytes = json.dumps(normalized, ensure_ascii=False, separators=(",", ":"),
-                               sort_keys=True).encode("utf-8")
-    token = SEL_TOKEN_PREFIX + _b64u_encode(gzip.compress(payload_bytes, mtime=0))
+    encoded = json.dumps(
+        normalize_selection_payload(payload),
+        ensure_ascii=False,
+        separators=(',', ':'),
+        sort_keys=True,
+        allow_nan=False,
+    ).encode('utf-8')
+    token = SEL_TOKEN_PREFIX + base64.urlsafe_b64encode(encoded).decode('ascii').rstrip('=')
     if len(token) > SEL_TOKEN_MAX_CHARS:
-        raise ValueError(f"selection too large for a share link ({len(token)} chars)")
+        raise ValueError(f'selection too large for a share link ({len(token)} chars)')
     return token
 
 
-def decode_selection(token):
-    """Share token -> normalized payload (raises ValueError)."""
-    if not isinstance(token, str) or not token.startswith(SEL_TOKEN_PREFIX):
-        raise ValueError("not a selection share token")
-    if len(token) > len(SEL_TOKEN_PREFIX) + SEL_TOKEN_MAX_CHARS:
-        raise ValueError("selection token too large")
-    body = token[len(SEL_TOKEN_PREFIX):]
+def _decode(token, prefix, legacy=False):
+    if not isinstance(token, str) or not token.startswith(prefix):
+        raise ValueError('not a selection share token')
+    body = token[len(prefix):]
     if not body:
-        raise ValueError("malformed selection token")
+        raise ValueError('malformed selection token')
+    if len(token) > len(prefix) + SEL_TOKEN_MAX_CHARS:
+        raise ValueError('selection token too large')
+
     try:
-        payload_bytes = gzip.decompress(_b64u_decode(body))
-    except (binascii.Error, ValueError, OSError, EOFError) as exc:
-        raise ValueError(f"malformed selection token: {exc}") from exc
-    if len(payload_bytes) > 2 * 1024 * 1024:
-        raise ValueError("selection payload too large")
+        raw = base64.urlsafe_b64decode((body + '=' * (-len(body) % 4)).encode('ascii'))
+        if legacy:
+            raw = gzip.decompress(raw)
+    except (binascii.Error, ValueError, OSError, EOFError, zlib.error) as exc:
+        raise ValueError(f'malformed selection token: {exc}') from exc
+
+    if len(raw) > 2 * 1024 * 1024:
+        raise ValueError('selection payload too large')
+
+    def reject_constant(value):
+        raise ValueError(f'non-finite number: {value}')
+
     try:
-        payload = json.loads(payload_bytes.decode("utf-8"))
+        payload = json.loads(raw.decode('utf-8'), parse_constant=reject_constant)
     except (ValueError, UnicodeDecodeError) as exc:
-        raise ValueError(f"malformed selection payload: {exc}") from exc
+        raise ValueError(f'malformed selection payload: {exc}') from exc
     if not isinstance(payload, dict):
-        raise ValueError("malformed selection payload")
+        raise ValueError('malformed selection payload')
     return normalize_selection_payload(payload)
+
+
+def decode_selection(token):
+    if isinstance(token, str) and token.startswith(SEL_TOKEN_PREFIX):
+        return _decode(token, SEL_TOKEN_PREFIX)
+    return _decode(token, 's2.', legacy=True)
+
+
+def compact_to_token_dicts(tokens):
+    result = []
+    for tok in tokens or []:
+        kind = tok[0] if tok else None
+        if kind == 'q':
+            entry = {'token_kind': 'quantity', 'quantity_id': tok[1]}
+            for index, key, _limit in _QUANTITY_OVERRIDE_FIELDS:
+                if len(tok) > index and tok[index]:
+                    entry[key] = tok[index]
+            result.append(entry)
+        elif kind in ('c', 'o'):
+            token_kind = 'constant' if kind == 'c' else 'operator'
+            result.append({'token_kind': token_kind, f'{token_kind}_id': tok[1]})
+        elif kind == 'n':
+            result.append({'token_kind': 'number', 'value': tok[1]})
+    return result
+
+
+def token_dicts_to_compact(tokens):
+    def compact_row(tok):
+        kind = tok.get('token_kind')
+        if kind == 'quantity':
+            parts = [
+                _text(tok.get(field), limit)
+                for _index, field, limit in _QUANTITY_OVERRIDE_FIELDS
+            ]
+            last = max((i for i, part in enumerate(parts, 1) if part), default=0)
+            return ['q', tok['quantity_id'], *parts[:last]]
+        if kind in _SIMPLE_TOKEN_FIELDS:
+            short_kind, id_field = _SIMPLE_TOKEN_FIELDS[kind]
+            return [short_kind, tok[id_field]]
+        return None
+
+    return [
+        row
+        for tok in tokens or []
+        if (row := compact_row(tok)) is not None
+    ]

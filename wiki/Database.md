@@ -114,20 +114,20 @@ Base dimensions are marked per row: `dim_symbol` holds the symbol
 the exponent column name derives as `'dim_' + dim_symbol`
 (e.g. `dim_M`). Derived quantities leave both NULL.
 
-| Column                 | Type    | Description                                       |
-| ---------------------- | ------- | ------------------------------------------------- |
-| `id`                   | TEXT    | Primary key                                       |
-| `name`                 | TEXT    | JSON i18n                                         |
-| `symbol`               | TEXT    | LaTeX symbol                                      |
-| `symbol_overwrite`     | TEXT    | JSON i18n symbol override                         |
-| `topic`             | TEXT    | FK → topic.id                                     |
-| `difficulty`           | INTEGER | 1–10                                              |
-| `description`          | TEXT    | JSON i18n                                         |
-| `links`                | TEXT    | JSON array of URLs                                |
-| `per_overwrite`        | TEXT    | JSON i18n denominator preposition, e.g. `time` carries `{"cs-cz": "za"}` so Czech renders "Metr za sekundu" instead of the default `unitWords.per` ("na") |
-| `dim_symbol`           | TEXT    | Base-dimension symbol, NULL for derived rows      |
-| `dim_position`         | INTEGER | Order among base dimensions                       |
-| `dim_*`                | REAL    | Base dimension exponents (NOT NULL, default 0)    |
+| Column             | Type    | Description                                                                                                                                               |
+| ------------------ | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`               | TEXT    | Primary key                                                                                                                                               |
+| `name`             | TEXT    | JSON i18n                                                                                                                                                 |
+| `symbol`           | TEXT    | LaTeX symbol                                                                                                                                              |
+| `symbol_overwrite` | TEXT    | JSON i18n symbol override                                                                                                                                 |
+| `topic`            | TEXT    | FK → topic.id                                                                                                                                             |
+| `difficulty`       | INTEGER | 1–10                                                                                                                                                      |
+| `description`      | TEXT    | JSON i18n                                                                                                                                                 |
+| `links`            | TEXT    | JSON array of URLs                                                                                                                                        |
+| `per_overwrite`    | TEXT    | JSON i18n denominator preposition, e.g. `time` carries `{"cs-cz": "za"}` so Czech renders "Metr za sekundu" instead of the default `unitWords.per` ("na") |
+| `dim_symbol`       | TEXT    | Base-dimension symbol, NULL for derived rows                                                                                                              |
+| `dim_position`     | INTEGER | Order among base dimensions                                                                                                                               |
+| `dim_*`            | REAL    | Base dimension exponents (NOT NULL, default 0)                                                                                                            |
 
 The default unit is not a column: it is resolved at runtime from the
 `unit` / `compound_unit` row with `is_base = 1` for the quantity's
@@ -135,22 +135,22 @@ system (falling back to SI).
 
 ## `unit`
 
-| Column | Type | Description |
-|--------|------|-------------|
-| `id` | TEXT | Primary key |
-| `name` | TEXT | JSON i18n |
-| `name_accusative` | TEXT | JSON i18n declined name, e.g. `second` carries `{"cs-cz": "sekundu"}` for use after a `per_overwrite` preposition |
-| `symbol` | TEXT | LaTeX symbol |
-| `quantity_id` | TEXT | FK → quantity.id |
-| `system` | TEXT | `SI`, `CGS`, `Imperial`, or NULL (= any) |
-| `is_base` | INTEGER | 1 marks the quantity's primary unit (or one of them per system) |
-| `reference_unit_id` | TEXT | ID into `unit`, or a canonical `compound_unit` id (no DB-level constraint; `validate_graph` in `conversion.py` checks reachability at runtime), NULL = root |
-| `factor_numerator` | REAL | Numerator of the scaling factor; NULL means 1 |
-| `factor_denominator` | REAL | Denominator of the scaling factor; NULL means 1 (e.g. `1 inch = 1/12 ft` stores denominator `12`) |
-| `constant_id` | TEXT | FK → constant.id; the constant scales the factor (`constant_power` ±1) or offsets the reference value (`constant_shift` ±1; used for temperature absolute zero) |
-| `constant_power` | REAL | Exponent applied to the constant in the scale term (`1` = multiply, `-1` = divide, `0` = ignore) |
-| `constant_shift` | REAL | Coefficient of the constant in the shift term (`1` = add, `-1` = subtract, `0` = none) |
-| `offset` | REAL | Additive offset (default 0) |
+| Column               | Type    | Description                                                                                                                                                     |
+| -------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                 | TEXT    | Primary key                                                                                                                                                     |
+| `name`               | TEXT    | JSON i18n                                                                                                                                                       |
+| `name_accusative`    | TEXT    | JSON i18n declined name, e.g. `second` carries `{"cs-cz": "sekundu"}` for use after a `per_overwrite` preposition                                               |
+| `symbol`             | TEXT    | LaTeX symbol                                                                                                                                                    |
+| `quantity_id`        | TEXT    | FK → quantity.id                                                                                                                                                |
+| `system`             | TEXT    | `SI`, `CGS`, `Imperial`, or NULL (= any)                                                                                                                        |
+| `is_base`            | INTEGER | 1 marks the quantity's primary unit (or one of them per system)                                                                                                 |
+| `reference_unit_id`  | TEXT    | ID into `unit`, or a canonical `compound_unit` id (no DB-level constraint; `validate_graph` in `conversion.py` checks reachability at runtime), NULL = root     |
+| `factor_numerator`   | REAL    | Numerator of the scaling factor; NULL means 1                                                                                                                   |
+| `factor_denominator` | REAL    | Denominator of the scaling factor; NULL means 1 (e.g. `1 inch = 1/12 ft` stores denominator `12`)                                                               |
+| `constant_id`        | TEXT    | FK → constant.id; the constant scales the factor (`constant_power` ±1) or offsets the reference value (`constant_shift` ±1; used for temperature absolute zero) |
+| `constant_power`     | REAL    | Exponent applied to the constant in the scale term (`1` = multiply, `-1` = divide, `0` = ignore)                                                                |
+| `constant_shift`     | REAL    | Coefficient of the constant in the shift term (`1` = add, `-1` = subtract, `0` = none)                                                                          |
+| `offset`             | REAL    | Additive offset (default 0)                                                                                                                                     |
 
 The reference graph is affine:
 

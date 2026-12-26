@@ -1,4 +1,3 @@
-"""Shared small helpers: safe JSON parsing, ints, localized SQL columns."""
 
 import html
 import json
@@ -26,24 +25,20 @@ def _safe_json(json_text, kind, default):
 
 
 def safe_json_dict(json_text, *, default=None):
-    """Parse JSON object text; return {} (or `default`) on NULL/bad input."""
     return _safe_json(json_text, dict, {} if default is None else default)
 
 
 def safe_json_list(json_text, *, default=None):
-    """Parse JSON list text; return [] (or `default`) on NULL/bad input."""
     return _safe_json(json_text, list, [] if default is None else default)
 
 
 def parse_int_or(value, default=None):
-    """int(value) with fallback to `default` on blank/bad input."""
     if value is None or value == "": return default
     try: return int(value)
     except (TypeError, ValueError): return default
 
 
 def slugify_text(value):
-    """Lowercase snake_case slug mirroring web/utils.js slugify."""
     return re.sub(r"[^a-z0-9]+", "_", str(value or "").strip().lower()).strip("_")
 
 
@@ -59,7 +54,6 @@ def split_sci_mantissa(value):
 
 
 def render_sci_latex(sign, mant_str, exp):
-    """`[sign]mant\\times10^{exp}` (mant_str already formatted)."""
     return f"{sign}{mant_str}\\times10^{{{exp}}}"
 
 
@@ -92,7 +86,7 @@ def _js_round(x):
 
 
 def eval_dim_expr(raw):
-    """Integer expression evaluator mirroring web/app.js evalDimExpr (no eval())."""
+    """Integer expression evaluator (no eval())."""
     cleaned = re.sub(r"\s+", "", str("" if raw is None else raw))
     if not cleaned or not re.fullmatch(r"[-+*/%^().0-9]+", cleaned):
         return None
@@ -165,7 +159,6 @@ _ENTITY_LINK_KINDS = frozenset({"formula", "quantity", "unit", "constant"})
 
 
 def anchor(url, label):
-    """Escaped ``<a href="url">label</a>``."""
     return f'<a href="{html.escape(url)}">{html.escape(label or "")}</a>'
 
 

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<link rel="icon" type="image/svg+xml" href="%sveltekit.assets%/favicon.svg" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<script>
+			(function () {
+				try {
+					var cs = localStorage.getItem('sf-colorscheme'),
+						t = localStorage.getItem('sf-theme');
+					if (t !== 'light' && t !== 'dark')
+						t = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+					var e = document.documentElement;
+					e.setAttribute('data-theme', t);
+					if (cs && cs !== 'default') e.setAttribute('data-cs', cs);
+				} catch (e) {}
+			})();
+		</script>
+		<script>
+			document.documentElement.classList.add('suppress-transitions');
+		</script>
+		<script>window._KATEX_MACROS = {};</script>
+		<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
+		<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.17.0/dist/katex.min.css" />
+		<script defer src="https://cdn.jsdelivr.net/npm/katex@0.17.0/dist/katex.min.js"></script>
+		<script defer src="https://cdn.jsdelivr.net/npm/lucide@1.48.0/dist/umd/lucide.min.js"></script>
+		%sveltekit.head%
+	</head>
+	<body data-sveltekit-preload-data="hover">
+		<div style="display: contents">%sveltekit.body%</div>
+	</body>
+</html>
